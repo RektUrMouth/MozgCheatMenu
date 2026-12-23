@@ -1,67 +1,55 @@
 
-// --- GROUP helpers ----------------------------------------------------------
-bool CheatGroupContext(out SCR_PlayerControllerGroupComponent groupComponent, out SCR_GroupsManagerComponent groupsManager, out SCR_AIGroup myGroup)
+// --- AI recruit / release ---------------------------------------------------
+bool CheatCollectAI(IEntity entity)
 {
-	PlayerController pc = GetGame().GetPlayerController();
-	groupComponent = SCR_PlayerControllerGroupComponent.GetLocalPlayerControllerGroupComponent();
-	groupsManager = SCR_GroupsManagerComponent.GetInstance();
-	if (!pc || !groupComponent || !groupsManager)
-	{
-		SetCheatStatus("Group components unavailable.");
-		return false;
-	}
-	myGroup = groupsManager.GetPlayerGroup(pc.GetPlayerId());
-	return true;
-}
-
-bool CheatConnectedSelectedPlayer(out int playerId)
-{
-	playerId = g_SelectedPlayerId;
+	SCR_ChimeraCharacter character = SCR_ChimeraCharacter.Cast(entity);
+	if (!character || character == GetGame().GetPlayerController().GetControlledEntity())
+		return true;
 	PlayerManager playerManager = GetGame().GetPlayerManager();
-	if (playerId <= 0 || !playerManager || !playerManager.IsPlayerConnected(playerId))
-	{
-		SetCheatStatus("Select a connected player first.");
-		return false;
-	}
+	if (playerManager && playerManager.GetPlayerIdFromControlledEntity(character) > 0)
+		return true;
+	CharacterControllerComponent controller = character.GetCharacterController();
+	if (!controller || controller.GetLifeState() != ECharacterLifeState.ALIVE)
+		return true;
+	if (!character.FindComponent(RplComponent))
+		return true;
+	g_FoundAI.Insert(character);
 	return true;
 }
 
-void CheatGroupJoinSelected()
+void CheatRecruitAINow()
 {
-	int playerId;
-	if (!CheatConnectedSelectedPlayer(playerId))
-		return;
 	SCR_PlayerControllerGroupComponent groupComponent;
 	SCR_GroupsManagerComponent groupsManager;
 	SCR_AIGroup myGroup;
-	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup) || !myGroup)
 		return;
-	SCR_AIGroup target = groupsManager.GetPlayerGroup(playerId);
-	if (!target)
+	if (!myGroup.GetSlave())
 	{
-		SetCheatStatus("Selected player is not in a group.");
-		return;
-	}
-	if (target == myGroup)
-	{
-		SetCheatStatus("Already in that group.");
+		SetCheatStatus("AI sub-group is not ready yet; press RECRUIT again.");
 		return;
 	}
-	groupComponent.RequestJoinGroup(target.GetGroupID());
-	if (target.IsPrivate())
+	PlayerController pc = GetGame().GetPlayerController();
+	IEntity local;
+	if (pc)
+		local = pc.GetControlledEntity();
+	if (!local)
+		return;
+	g_FoundAI.Clear();
+	GetGame().GetWorld().QueryEntitiesBySphere(local.GetOrigin(), CHEAT_GROUP_AI_RADIUS, CheatCollectAI);
+	int sent;
+	foreach (SCR_ChimeraCharacter character : g_FoundAI)
 	{
-		RplComponent groupRpl = RplComponent.Cast(target.FindComponent(RplComponent));
-		if (groupRpl)
-			groupComponent.PlayerRequestToJoinPrivateGroup(groupRpl.Id());
+		if (!character || myGroup.GetSlave().IsAIControlledCharacterMember(character))
+			continue;
+		groupComponent.RequestAddAIAgent(character);
+		sent++;
 	}
-	SetCheatStatus("Join request sent for group " + target.GetGroupID().ToString() + ".");
+	SetCheatStatus("Recruit requested for " + sent.ToString() + " AI within " + Math.Round(CHEAT_GROUP_AI_RADIUS).ToString() + " m.");
 }
 
-void CheatGroupInviteSelected()
+void CheatRecruitAI()
 {
-	int playerId;
-	if (!CheatConnectedSelectedPlayer(playerId))
-		return;
 	SCR_PlayerControllerGroupComponent groupComponent;
 	SCR_GroupsManagerComponent groupsManager;
 	SCR_AIGroup myGroup;
@@ -72,140 +60,152 @@ void CheatGroupInviteSelected()
 		SetCheatStatus("Join or create a group first.");
 		return;
 	}
-	groupComponent.InvitePlayer(playerId);
-	SetCheatStatus("Invite sent.");
+	if (myGroup.GetSlave())
+	{
+		CheatRecruitAINow();
+		return;
+	}
+	RplComponent groupRpl = RplComponent.Cast(myGroup.FindComponent(RplComponent));
+	if (!groupRpl)
+	{
+		SetCheatStatus("Your group has no replication component.");
+		return;
+	}
+	groupComponent.RequestCreateSlaveGroup(groupRpl.Id());
+	GetGame().GetCallqueue().CallLater(CheatRecruitAINow, 1500, false);
+	SetCheatStatus("Creating the AI sub-group, then recruiting...");
 }
 
-// action: 0 promote, 1 kick, 2 remove
-void CheatGroupManageSelected(int action)
-{
-	int playerId;
-	if (!CheatConnectedSelectedPlayer(playerId))
-		return;
-	SCR_PlayerControllerGroupComponent groupComponent;
-	SCR_GroupsManagerComponent groupsManager;
-	SCR_AIGroup myGroup;
-	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
-		return;
-	if (!myGroup)
-	{
-		SetCheatStatus("You are not in a group.");
-		return;
-	}
-	string verb;
-	if (action == 0)
-	{
-		groupComponent.RequestPromoteLeader(playerId);
-		verb = "Promote";
-	}
-	else if (action == 1)
-	{
-		groupComponent.RequestKickPlayer(playerId);
-		verb = "Kick";
-	}
-	else
-	{
-		groupComponent.RequestRemovePlayer(playerId);
-		verb = "Remove";
-	}
-	SetCheatStatus(verb + " request sent (leader only on the server).");
-}
-
-void CheatGroupTogglePrivate()
+void CheatReleaseAI()
 {
 	SCR_PlayerControllerGroupComponent groupComponent;
 	SCR_GroupsManagerComponent groupsManager;
 	SCR_AIGroup myGroup;
 	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
 		return;
-	if (!myGroup)
+	SCR_AIGroup slave;
+	if (myGroup)
+		slave = myGroup.GetSlave();
+	PlayerController pc = GetGame().GetPlayerController();
+	IEntity local;
+	if (pc)
+		local = pc.GetControlledEntity();
+	if (!slave || !local)
 	{
-		SetCheatStatus("You are not in a group.");
+		SetCheatStatus("You have no AI sub-group.");
 		return;
 	}
-	bool makePrivate = !myGroup.IsPrivate();
-	groupComponent.RequestPrivateGroupChange(makePrivate);
-	if (makePrivate)
-		SetCheatStatus("Requested: group private.");
-	else
-		SetCheatStatus("Requested: group public.");
-}
-
-void CheatGroupDeleteEmpty()
-{
-	SCR_PlayerControllerGroupComponent groupComponent;
-	SCR_GroupsManagerComponent groupsManager;
-	SCR_AIGroup myGroup;
-	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
-		return;
-	Faction faction = SCR_FactionManager.SGetLocalPlayerFaction();
-	if (!faction)
-	{
-		SetCheatStatus("No local faction.");
-		return;
-	}
-	array<SCR_AIGroup> groups = groupsManager.GetPlayableGroupsByFaction(faction);
+	g_FoundAI.Clear();
+	GetGame().GetWorld().QueryEntitiesBySphere(local.GetOrigin(), 20000, CheatCollectAI);
 	int sent;
-	foreach (SCR_AIGroup group : groups)
+	foreach (SCR_ChimeraCharacter character : g_FoundAI)
 	{
-		if (!group || group == myGroup || group.GetPlayerCount() > 0)
+		if (!character || !slave.IsAIControlledCharacterMember(character))
 			continue;
-		groupComponent.RequestRemoveGroup(group.GetGroupID());
+		groupComponent.RequestRemoveAgent(character);
 		sent++;
 	}
-	SetCheatStatus("Remove requested for " + sent.ToString() + " empty group(s).");
+	SetCheatStatus("Release requested for " + sent.ToString() + " AI.");
 }
 
-void CheatGroupNextFlag()
+// --- Commanding -------------------------------------------------------------
+string CheatGetCommandName(int index)
 {
-	SCR_PlayerControllerGroupComponent groupComponent;
-	SCR_GroupsManagerComponent groupsManager;
-	SCR_AIGroup myGroup;
-	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
-		return;
-	if (!myGroup)
-	{
-		SetCheatStatus("You are not in a group.");
-		return;
-	}
-	SCR_Faction faction = SCR_Faction.Cast(SCR_FactionManager.SGetLocalPlayerFaction());
-	array<string> flagNames = {};
-	int flagCount;
-	if (faction)
-		flagCount = faction.GetFlagNames(flagNames);
-	if (flagCount < 1)
-	{
-		SetCheatStatus("Your faction has no group flags.");
-		return;
-	}
-	g_GroupFlagCounter = (g_GroupFlagCounter + 1) % flagCount;
-	groupComponent.RequestSetGroupFlag(myGroup.GetGroupID(), g_GroupFlagCounter, true);
-	SetCheatStatus("Group flag " + (g_GroupFlagCounter + 1).ToString() + "/" + flagCount.ToString() + " requested.");
+	SCR_CommandingManagerComponent manager = SCR_CommandingManagerComponent.GetInstance();
+	if (!manager)
+		return "";
+	return manager.FindCommandNameFromIndex(index);
 }
 
-void CheatGroupCreate()
+void CheatUpdateCommandButton()
 {
-	SCR_PlayerControllerGroupComponent groupComponent;
-	SCR_GroupsManagerComponent groupsManager;
-	SCR_AIGroup myGroup;
-	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+	if (!g_Panel)
 		return;
-	int playerId = GetGame().GetPlayerController().GetPlayerId();
-	Faction faction = SCR_FactionManager.SGetPlayerFaction(playerId);
-	if (!faction)
+	ButtonWidget button = ButtonWidget.Cast(g_Panel.FindAnyWidget("CheatBtnCmdSelect"));
+	if (!button)
+		return;
+	string label = "COMMAND: (CLICK TO CYCLE)";
+	string commandName = CheatGetCommandName(g_CmdIndex);
+	if (!commandName.IsEmpty())
+		label = "COMMAND " + (g_CmdIndex + 1).ToString() + ": " + commandName;
+	SetButtonCaption(button, "CheatBtnCmdSelectCaption", label);
+}
+
+void CheatCycleCommand()
+{
+	SCR_CommandingManagerComponent manager = SCR_CommandingManagerComponent.GetInstance();
+	if (!manager || !manager.GetCommandsConfig())
 	{
-		SetCheatStatus("You need a faction first.");
+		SetCheatStatus("No commanding manager on this server/scenario.");
 		return;
 	}
-	array<SCR_EGroupRole> roles = groupsManager.GetAvailableGroupRoles(faction, playerId);
-	if (!roles || roles.IsEmpty())
+	int count = manager.GetCommandsConfig().GetCommands().Count();
+	if (count <= 0)
+		return;
+	g_CmdIndex = (g_CmdIndex + 1) % count;
+	CheatUpdateCommandButton();
+	SetCheatStatus("Command: " + CheatGetCommandName(g_CmdIndex));
+}
+
+void CheatRunCommand(bool atSelected)
+{
+	PlayerController controller = GetGame().GetPlayerController();
+	if (!controller)
+		return;
+	SCR_PlayerControllerCommandingComponent commanding = SCR_PlayerControllerCommandingComponent.Cast(
+		controller.FindComponent(SCR_PlayerControllerCommandingComponent));
+	if (!commanding)
 	{
-		SetCheatStatus("No group roles available.");
+		SetCheatStatus("No commanding component on your player controller.");
 		return;
 	}
-	SCR_EGroupRole role = roles[0];
-	if (roles.Contains(SCR_EGroupRole.NONE))
-		role = SCR_EGroupRole.NONE;
-	groupComponent.RequestCreateGroupWithData(role, false, "MOZG Squad", "", true);
-	SetCheatStatus("Group creation requested.");
+	string commandName = CheatGetCommandName(g_CmdIndex);
+	if (commandName.IsEmpty())
+	{
+		SetCheatStatus("Pick a command first.");
+		return;
+	}
+	IEntity target = controller.GetControlledEntity();
+	if (atSelected)
+	{
+		int playerId;
+		if (!CheatConnectedSelectedPlayer(playerId))
+			return;
+		target = GetGame().GetPlayerManager().GetPlayerControlledEntity(playerId);
+	}
+	if (!target)
+		return;
+	commanding.PrepareExecuteCommand(commandName, target.GetOrigin());
+	SetCheatStatus("Sent command '" + commandName + "' (recruit AI first).");
+}
+
+void CheatSwitchFaction()
+{
+	PlayerController controller = GetGame().GetPlayerController();
+	FactionManager factionManager = GetGame().GetFactionManager();
+	if (!controller || !factionManager)
+		return;
+	SCR_PlayerFactionAffiliationComponent affiliation = SCR_PlayerFactionAffiliationComponent.Cast(
+		controller.FindComponent(SCR_PlayerFactionAffiliationComponent));
+	if (!affiliation)
+	{
+		SetCheatStatus("No faction affiliation component.");
+		return;
+	}
+	array<Faction> factions = {};
+	factionManager.GetFactionsList(factions);
+	Faction current = affiliation.GetAffiliatedFaction();
+	int start = factions.Find(current);
+	for (int i = 1; i <= factions.Count(); i++)
+	{
+		Faction candidate = factions[(start + i + factions.Count()) % factions.Count()];
+		if (!candidate || candidate == current)
+			continue;
+		if (affiliation.RequestFaction(candidate))
+			SetCheatStatus("Requested faction: " + candidate.GetFactionKey() + " (server may refuse or respawn you).");
+		else
+			SetCheatStatus("Faction request blocked locally (spawn lock).");
+		return;
+	}
+	SetCheatStatus("No other faction to switch to.");
 }
