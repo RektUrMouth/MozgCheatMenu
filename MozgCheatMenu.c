@@ -1,138 +1,211 @@
 
-// --- WORLD actions ----------------------------------------------------------
-void CheatSpawnSelected()
+// --- GROUP helpers ----------------------------------------------------------
+bool CheatGroupContext(out SCR_PlayerControllerGroupComponent groupComponent, out SCR_GroupsManagerComponent groupsManager, out SCR_AIGroup myGroup)
 {
-	if (g_SelectedIndex < 0 || g_SelectedIndex >= g_Catalog.Count())
-	{
-		SetCheatStatus("Select an item first.");
-		return;
-	}
 	PlayerController pc = GetGame().GetPlayerController();
-	IEntity character;
-	if (pc)
-		character = pc.GetControlledEntity();
-	if (!character)
+	groupComponent = SCR_PlayerControllerGroupComponent.GetLocalPlayerControllerGroupComponent();
+	groupsManager = SCR_GroupsManagerComponent.GetInstance();
+	if (!pc || !groupComponent || !groupsManager)
 	{
-		SetCheatStatus("No controlled character.");
-		return;
+		SetCheatStatus("Group components unavailable.");
+		return false;
 	}
-	SCR_InventoryStorageManagerComponent manager = SCR_InventoryStorageManagerComponent.Cast(
-		character.FindComponent(SCR_InventoryStorageManagerComponent));
-	if (!manager)
-	{
-		SetCheatStatus("No inventory manager.");
-		return;
-	}
-	if (manager.TrySpawnPrefabToStorage(g_Catalog[g_SelectedIndex], null, -1, EStoragePurpose.PURPOSE_ANY, null, 1))
-	{
-		SetCheatStatus("Spawned to inventory: " + g_CatalogNames[g_SelectedIndex]);
-		return;
-	}
-	// Fallback: spawn on the ground 2 m ahead.
-	Resource resource = Resource.Load(g_Catalog[g_SelectedIndex]);
-	if (!resource || !resource.IsValid())
-	{
-		SetCheatStatus("FAIL: spawn null");
-		return;
-	}
-	vector pos = character.GetOrigin();
-	vector angles = character.GetAngles();
-	vector mat(4);
-	Math3D.AnglesToMatrix(angles, mat);
-	vector fwd = Vector(mat[2][0], 0, mat[2][2]);
-	if (fwd.Length() > 0.01)
-		fwd.Normalize();
-	pos = pos + fwd * 2.0;
-	pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]);
-	EntitySpawnParams params = new EntitySpawnParams();
-	params.TransformMode = ETransformMode.WORLD;
-	Math3D.MatrixIdentity4(params.Transform);
-	Math3D.AnglesToMatrix(angles, params.Transform);
-	params.Transform[3] = pos;
-	if (GetGame().SpawnEntityPrefab(resource, null, params))
-		SetCheatStatus("Spawned on ground: " + g_CatalogNames[g_SelectedIndex]);
-	else
-		SetCheatStatus("FAIL: spawn null");
+	myGroup = groupsManager.GetPlayerGroup(pc.GetPlayerId());
+	return true;
 }
 
-void CheatTeleportToPlayer()
+bool CheatConnectedSelectedPlayer(out int playerId)
 {
-	if (g_SelectedPlayerId <= 0)
-	{
-		SetCheatStatus("Select a player first.");
-		return;
-	}
+	playerId = g_SelectedPlayerId;
 	PlayerManager playerManager = GetGame().GetPlayerManager();
-	if (!playerManager)
+	if (playerId <= 0 || !playerManager || !playerManager.IsPlayerConnected(playerId))
+	{
+		SetCheatStatus("Select a connected player first.");
+		return false;
+	}
+	return true;
+}
+
+void CheatGroupJoinSelected()
+{
+	int playerId;
+	if (!CheatConnectedSelectedPlayer(playerId))
 		return;
-	IEntity target = playerManager.GetPlayerControlledEntity(g_SelectedPlayerId);
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	SCR_AIGroup target = groupsManager.GetPlayerGroup(playerId);
 	if (!target)
 	{
-		SetCheatStatus("Selected player has no controlled entity.");
+		SetCheatStatus("Selected player is not in a group.");
 		return;
 	}
-	SCR_Global.TeleportLocalPlayer(target.GetOrigin());
-	SetCheatStatus("Teleported to player ID " + g_SelectedPlayerId.ToString() + ".");
+	if (target == myGroup)
+	{
+		SetCheatStatus("Already in that group.");
+		return;
+	}
+	groupComponent.RequestJoinGroup(target.GetGroupID());
+	if (target.IsPrivate())
+	{
+		RplComponent groupRpl = RplComponent.Cast(target.FindComponent(RplComponent));
+		if (groupRpl)
+			groupComponent.PlayerRequestToJoinPrivateGroup(groupRpl.Id());
+	}
+	SetCheatStatus("Join request sent for group " + target.GetGroupID().ToString() + ".");
 }
 
-void CheatSpawnSupplyBox()
+void CheatGroupInviteSelected()
 {
-	PlayerController pc = GetGame().GetPlayerController();
-	IEntity character;
-	if (pc)
-		character = pc.GetControlledEntity();
-	if (!character)
+	int playerId;
+	if (!CheatConnectedSelectedPlayer(playerId))
+		return;
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	if (!myGroup)
 	{
-		SetCheatStatus("No controlled character.");
+		SetCheatStatus("Join or create a group first.");
 		return;
 	}
-	vector pos = character.GetOrigin();
-	pos[0] = pos[0] + 2.0;
-	pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]);
-	Resource resource = Resource.Load(SUPPLY_BOX_PREFAB);
-	if (!resource || !resource.IsValid())
+	groupComponent.InvitePlayer(playerId);
+	SetCheatStatus("Invite sent.");
+}
+
+// action: 0 promote, 1 kick, 2 remove
+void CheatGroupManageSelected(int action)
+{
+	int playerId;
+	if (!CheatConnectedSelectedPlayer(playerId))
+		return;
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	if (!myGroup)
 	{
-		SetCheatStatus("FAIL: spawn null");
+		SetCheatStatus("You are not in a group.");
 		return;
 	}
-	EntitySpawnParams params = new EntitySpawnParams();
-	params.TransformMode = ETransformMode.WORLD;
-	Math3D.MatrixIdentity4(params.Transform);
-	params.Transform[3] = pos;
-	if (GetGame().SpawnEntityPrefab(resource, null, params))
-		SetCheatStatus("Spawned supply box.");
+	string verb;
+	if (action == 0)
+	{
+		groupComponent.RequestPromoteLeader(playerId);
+		verb = "Promote";
+	}
+	else if (action == 1)
+	{
+		groupComponent.RequestKickPlayer(playerId);
+		verb = "Kick";
+	}
 	else
-		SetCheatStatus("FAIL: spawn null");
+	{
+		groupComponent.RequestRemovePlayer(playerId);
+		verb = "Remove";
+	}
+	SetCheatStatus(verb + " request sent (leader only on the server).");
 }
 
-void CheatMarkerAtMe()
+void CheatGroupTogglePrivate()
 {
-	PlayerController pc = GetGame().GetPlayerController();
-	IEntity character;
-	if (pc)
-		character = pc.GetControlledEntity();
-	if (!character)
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	if (!myGroup)
 	{
-		SetCheatStatus("No controlled character.");
+		SetCheatStatus("You are not in a group.");
 		return;
 	}
-	SCR_MapMarkerManagerComponent markerManager = SCR_MapMarkerManagerComponent.GetInstance();
-	if (!markerManager)
+	bool makePrivate = !myGroup.IsPrivate();
+	groupComponent.RequestPrivateGroupChange(makePrivate);
+	if (makePrivate)
+		SetCheatStatus("Requested: group private.");
+	else
+		SetCheatStatus("Requested: group public.");
+}
+
+void CheatGroupDeleteEmpty()
+{
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	Faction faction = SCR_FactionManager.SGetLocalPlayerFaction();
+	if (!faction)
 	{
-		SetCheatStatus("Map marker manager unavailable.");
+		SetCheatStatus("No local faction.");
 		return;
 	}
-	SCR_MapMarkerBase marker = new SCR_MapMarkerBase();
-	marker.SetType(SCR_EMapMarkerType.PLACED_CUSTOM);
-	marker.SetRotation(0);
-	marker.SetColorEntry(0);
-	marker.SetIconEntry(0);
-	marker.SetCustomText("MOZG");
-	vector origin = character.GetOrigin();
-	marker.SetWorldPos(origin[0], origin[2]);
-	ChimeraWorld world = ChimeraWorld.CastFrom(GetGame().GetWorld());
-	if (world)
-		marker.SetTimestamp(world.GetServerTimestamp());
-	markerManager.InsertStaticMarker(marker, false);
-	SetCheatStatus("Marker MOZG placed at your position.");
+	array<SCR_AIGroup> groups = groupsManager.GetPlayableGroupsByFaction(faction);
+	int sent;
+	foreach (SCR_AIGroup group : groups)
+	{
+		if (!group || group == myGroup || group.GetPlayerCount() > 0)
+			continue;
+		groupComponent.RequestRemoveGroup(group.GetGroupID());
+		sent++;
+	}
+	SetCheatStatus("Remove requested for " + sent.ToString() + " empty group(s).");
+}
+
+void CheatGroupNextFlag()
+{
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	if (!myGroup)
+	{
+		SetCheatStatus("You are not in a group.");
+		return;
+	}
+	SCR_Faction faction = SCR_Faction.Cast(SCR_FactionManager.SGetLocalPlayerFaction());
+	array<string> flagNames = {};
+	int flagCount;
+	if (faction)
+		flagCount = faction.GetFlagNames(flagNames);
+	if (flagCount < 1)
+	{
+		SetCheatStatus("Your faction has no group flags.");
+		return;
+	}
+	g_GroupFlagCounter = (g_GroupFlagCounter + 1) % flagCount;
+	groupComponent.RequestSetGroupFlag(myGroup.GetGroupID(), g_GroupFlagCounter, true);
+	SetCheatStatus("Group flag " + (g_GroupFlagCounter + 1).ToString() + "/" + flagCount.ToString() + " requested.");
+}
+
+void CheatGroupCreate()
+{
+	SCR_PlayerControllerGroupComponent groupComponent;
+	SCR_GroupsManagerComponent groupsManager;
+	SCR_AIGroup myGroup;
+	if (!CheatGroupContext(groupComponent, groupsManager, myGroup))
+		return;
+	int playerId = GetGame().GetPlayerController().GetPlayerId();
+	Faction faction = SCR_FactionManager.SGetPlayerFaction(playerId);
+	if (!faction)
+	{
+		SetCheatStatus("You need a faction first.");
+		return;
+	}
+	array<SCR_EGroupRole> roles = groupsManager.GetAvailableGroupRoles(faction, playerId);
+	if (!roles || roles.IsEmpty())
+	{
+		SetCheatStatus("No group roles available.");
+		return;
+	}
+	SCR_EGroupRole role = roles[0];
+	if (roles.Contains(SCR_EGroupRole.NONE))
+		role = SCR_EGroupRole.NONE;
+	groupComponent.RequestCreateGroupWithData(role, false, "MOZG Squad", "", true);
+	SetCheatStatus("Group creation requested.");
 }
