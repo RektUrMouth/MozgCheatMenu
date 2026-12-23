@@ -1,180 +1,199 @@
-//=============================================================================
-// MOZG CHEAT MENU — FIELD CONTROL clone (Arma Reforger, Enforce Script)
-// Single-file script. Panel opens with the inventory (Tab). Prints use "M " prefix.
-// PART 1 of N: globals, helpers, handler class, prefab scan/catalog.
-//=============================================================================
 
-void Out(string msg)
+// --- ITEMS list -------------------------------------------------------------
+void CheatFilterItems(string filterText)
 {
-	PrintFormat("%1", "M " + msg);
-}
-
-// --- Globals ---------------------------------------------------------------
-WorkspaceWidget g_WS;
-Widget g_Panel;
-TextWidget g_Status;
-ref CheatMenuHandler g_Handler;
-
-Widget g_PlayerPopupW;
-Widget g_ItemPopupW;
-Widget g_VehPopupW;
-Widget g_CharPopupW;
-
-bool g_GodMode;
-string g_LastStatus;
-int g_ActiveTab;
-
-ref array<int> g_PlayerIds = new array<int>();
-ref array<string> g_PlayerLabels = new array<string>();
-int g_SelectedPlayerId;
-int g_PlayerPage;
-
-ref array<ResourceName> g_Catalog = new array<ResourceName>();
-ref array<string> g_CatalogNames = new array<string>();
-bool g_CatalogSearching;
-int g_CategoryIndex;
-ref array<string> g_CategoryNames = {"ALL", "WEAPONS", "MAGAZINES", "ITEMS"};
-ref array<int> g_Filtered = new array<int>();
-int g_SelectedIndex;
-int g_ItemPage;
-
-ref array<string> g_VehicleNames = new array<string>();
-ref array<ResourceName> g_VehiclePrefabs = new array<ResourceName>();
-ref array<int> g_VehFiltered = new array<int>();
-int g_VehSelectedIndex;
-int g_VehPage;
-bool g_VehLoaded;
-
-ref array<string> g_CharNames = new array<string>();
-ref array<ResourceName> g_CharPrefabs = new array<ResourceName>();
-ref array<int> g_CharFiltered = new array<int>();
-int g_CharSelectedIndex;
-int g_CharPage;
-bool g_CharLoaded;
-bool g_CharSpawnWaiting;
-
-ref SCR_InventoryStorageManagerComponent g_InvListener;
-IEntity g_BoundEntity;
-
-const string SUPPLY_BOX_PREFAB = "{024ADA8FA4FC92E0}Prefabs/Props/Military/SupplyBox/SupplyPortableContainers/SupplyPortableContainer_01/SupplyPortableContainers_01_medium_item.et";
-
-int g_PanelX = 20;
-int g_PanelY = 150;
-
-int g_GroupFlagCounter;
-int g_CmdIndex;
-ref array<IEntity> g_FoundAI = new array<IEntity>();
-const float CHEAT_GROUP_AI_RADIUS = 150.0;
-
-ref array<ResourceName> g_ScanResults = new array<ResourceName>();
-
-const int PLAYERS_PER_PAGE = 6;
-const int ITEMS_PER_PAGE = 6;
-const int VEHICLES_PER_PAGE = 6;
-const int CHARS_PER_PAGE = 6;
-
-// --- Status / caption helpers (declared first so callers always resolve) ---
-void SetCheatStatus(string msg)
-{
-	g_LastStatus = msg;
-	Out(msg);
-	if (g_Status)
-		g_Status.SetText(msg);
-}
-
-void SetButtonCaption(Widget button, string captionName, string text)
-{
-	if (!button)
-		return;
-	TextWidget caption = TextWidget.Cast(button.FindAnyWidget(captionName));
-	if (caption)
-		caption.SetText(text);
-}
-
-// --- Stale panel cleanup ----------------------------------------------------
-void CheatHideStalePanels()
-{
-	if (!g_WS)
-		return;
-	Widget stale = g_WS.FindAnyWidget("CheatPanel");
-	if (stale && stale != g_Panel)
-		stale.SetVisible(false);
-}
-
-void CheatCleanupTick()
-{
-	CheatHideStalePanels();
-	GetGame().GetCallqueue().CallLater(CheatCleanupTick, 2000, false);
-}
-
-// --- Prefab classification --------------------------------------------------
-string CheatClassifyPrefab(string path)
-{
-	string lower = path;
-	lower.ToLower();
-	if (lower.Contains("/magazines/") || lower.Contains("magazine"))
-		return "MAGAZINES";
-	if (lower.Contains("/weapons/") || lower.Contains("/rifles/") || lower.Contains("/handguns/")
-		|| lower.Contains("/machineguns/") || lower.Contains("/launchers/"))
-		return "WEAPONS";
-	return "ITEMS";
-}
-
-string CheatDisplayName(string path)
-{
-	array<string> parts = {};
-	path.Split("/", parts, true);
-	string name = path;
-	if (!parts.IsEmpty())
-		name = parts[parts.Count() - 1];
-	if (name.EndsWith(".et"))
-		name = name.Substring(0, name.Length() - 3);
-	name.Replace("_", " ");
-	return name;
-}
-
-string CheatShortName(ResourceName prefab)
-{
-	return CheatDisplayName(prefab);
-}
-
-// --- Resource scan ----------------------------------------------------------
-void CheatScanCallback(ResourceName resourceName, string exactPath = "")
-{
-	g_ScanResults.Insert(resourceName);
-}
-
-void CheatScanFolder(string rootPath)
-{
-	g_ScanResults.Clear();
-	SearchResourcesFilter filter = new SearchResourcesFilter();
-	filter.rootPath = rootPath;
-	filter.fileExtensions = {"et"};
-	filter.recursive = true;
-	ResourceDatabase.SearchResources(filter, CheatScanCallback);
-}
-
-void CheatCatalogFound()
-{
-	g_CatalogSearching = false;
-	g_Catalog.Clear();
-	g_CatalogNames.Clear();
-	foreach (ResourceName res : g_ScanResults)
+	filterText.ToLower();
+	string category = g_CategoryNames[g_CategoryIndex % g_CategoryNames.Count()];
+	g_Filtered.Clear();
+	for (int i = 0; i < g_CatalogNames.Count(); i++)
 	{
-		string path = res;
-		g_Catalog.Insert(res);
-		g_CatalogNames.Insert(CheatDisplayName(path));
+		if (category != "ALL" && CheatClassifyPrefab(g_CatalogNames[i]) != category)
+			continue;
+		string name = g_CatalogNames[i];
+		name.ToLower();
+		if (filterText == string.Empty || name.Contains(filterText))
+			g_Filtered.Insert(i);
 	}
-	Out("Catalog scan found " + g_Catalog.Count().ToString() + " prefabs.");
+	if (g_SelectedIndex >= 0 && g_Filtered.Find(g_SelectedIndex) < 0)
+		g_SelectedIndex = -1;
+	g_ItemPage = 0;
+	CheatUpdateItemList();
+}
+
+void CheatCategoryNext()
+{
+	g_CategoryIndex = (g_CategoryIndex + 1) % g_CategoryNames.Count();
+	SetButtonCaption(g_Panel.FindAnyWidget("CheatBtnCategory"), "CheatBtnCategoryCaption",
+		"CATEGORY  /  " + g_CategoryNames[g_CategoryIndex]);
 	CheatFilterItems("");
 }
 
-void CheatCatalogStart()
+void CheatUpdateItemList()
 {
-	if (g_CatalogSearching)
+	if (!g_ItemPopupW)
 		return;
-	g_CatalogSearching = true;
-	SetCheatStatus("Scanning $ArmaReforger:Prefabs ...");
-	CheatScanFolder("$ArmaReforger:Prefabs");
-	CheatCatalogFound();
+	int startIndex = g_ItemPage * ITEMS_PER_PAGE;
+	for (int i = 0; i < ITEMS_PER_PAGE; i++)
+	{
+		ButtonWidget option = ButtonWidget.Cast(g_ItemPopupW.FindAnyWidget("CheatItemOption" + i.ToString()));
+		if (!option)
+			continue;
+		int filteredIndex = startIndex + i;
+		bool has = filteredIndex < g_Filtered.Count();
+		option.SetVisible(has);
+		if (!has)
+			continue;
+		int itemIndex = g_Filtered[filteredIndex];
+		string prefix = "";
+		if (itemIndex == g_SelectedIndex)
+			prefix = "> ";
+		SetButtonCaption(option, "CheatItemOption" + i.ToString() + "Caption", prefix + g_CatalogNames[itemIndex]);
+	}
+	TextWidget pageLabel = TextWidget.Cast(g_ItemPopupW.FindAnyWidget("CheatItemPageLabel"));
+	int maxPage = 0;
+	if (!g_Filtered.IsEmpty())
+		maxPage = (g_Filtered.Count() - 1) / ITEMS_PER_PAGE;
+	if (pageLabel)
+		pageLabel.SetText("PAGE " + (g_ItemPage + 1).ToString() + "/" + (maxPage + 1).ToString() + " (" + g_Filtered.Count().ToString() + ")");
+}
+
+void CheatSelectItem(int catalogIndex)
+{
+	if (catalogIndex < 0 || catalogIndex >= g_CatalogNames.Count())
+		return;
+	g_SelectedIndex = catalogIndex;
+	CheatUpdateItemList();
+	SetCheatStatus("Selected item: " + g_CatalogNames[catalogIndex]);
+}
+
+// --- CARS list --------------------------------------------------------------
+void PopulateCheatVehicles()
+{
+	g_VehicleNames.Clear();
+	g_VehiclePrefabs.Clear();
+	array<string> roots = {"$ArmaReforger:Prefabs/Vehicles/Wheeled", "$ArmaReforger:Prefabs/Vehicles/Helicopters"};
+	array<string> seen = {};
+	array<string> entries = {};
+	foreach (string root : roots)
+	{
+		CheatScanFolder(root);
+		foreach (ResourceName found : g_ScanResults)
+		{
+			string path = found;
+			string lower = path;
+			lower.ToLower();
+			if (seen.Find(path) >= 0 || lower.Contains("_base"))
+				continue;
+			if (lower.Contains("/vehparts/") || lower.Contains("/probes/") || lower.Contains("/lights/") || lower.Contains("/dst/"))
+				continue;
+			seen.Insert(path);
+			entries.Insert(CheatDisplayName(path) + "|" + found);
+		}
+	}
+	entries.Sort();
+	foreach (string entry : entries)
+	{
+		array<string> fields = {};
+		entry.Split("|", fields, true);
+		if (fields.Count() == 2)
+		{
+			g_VehicleNames.Insert(fields[0]);
+			g_VehiclePrefabs.Insert(fields[1]);
+		}
+	}
+	Out("Vehicle scan found " + g_VehicleNames.Count().ToString() + " prefabs.");
+}
+
+void RebuildVehFiltered()
+{
+	g_VehFiltered.Clear();
+	for (int i = 0; i < g_VehicleNames.Count(); i++)
+		g_VehFiltered.Insert(i);
+	g_VehPage = 0;
+	CheatUpdateVehicleList();
+}
+
+void CheatUpdateVehicleList()
+{
+	if (!g_VehPopupW)
+		return;
+	int startIndex = g_VehPage * VEHICLES_PER_PAGE;
+	for (int i = 0; i < VEHICLES_PER_PAGE; i++)
+	{
+		ButtonWidget option = ButtonWidget.Cast(g_VehPopupW.FindAnyWidget("CheatVehOption" + i.ToString()));
+		if (!option)
+			continue;
+		int filteredIndex = startIndex + i;
+		bool has = filteredIndex < g_VehFiltered.Count();
+		option.SetVisible(has);
+		if (!has)
+			continue;
+		int vehIndex = g_VehFiltered[filteredIndex];
+		string prefix = "";
+		if (vehIndex == g_VehSelectedIndex)
+			prefix = "> ";
+		SetButtonCaption(option, "CheatVehOption" + i.ToString() + "Caption", prefix + g_VehicleNames[vehIndex]);
+	}
+	TextWidget pageLabel = TextWidget.Cast(g_VehPopupW.FindAnyWidget("CheatVehPageLabel"));
+	int maxPage = 0;
+	if (!g_VehFiltered.IsEmpty())
+		maxPage = (g_VehFiltered.Count() - 1) / VEHICLES_PER_PAGE;
+	if (pageLabel)
+		pageLabel.SetText("PAGE " + (g_VehPage + 1).ToString() + "/" + (maxPage + 1).ToString() + " (" + g_VehFiltered.Count().ToString() + ")");
+}
+
+void CheatSelectVehicle(int vehIndex)
+{
+	if (vehIndex < 0 || vehIndex >= g_VehicleNames.Count())
+		return;
+	g_VehSelectedIndex = vehIndex;
+	CheatUpdateVehicleList();
+	SetCheatStatus("Selected vehicle: " + g_VehicleNames[vehIndex]);
+}
+
+void CheatSpawnVehicle()
+{
+	if (g_VehSelectedIndex < 0 || g_VehSelectedIndex >= g_VehiclePrefabs.Count())
+	{
+		SetCheatStatus("Select a vehicle first.");
+		return;
+	}
+	PlayerController pc = GetGame().GetPlayerController();
+	IEntity character;
+	if (pc)
+		character = pc.GetControlledEntity();
+	if (!character)
+	{
+		SetCheatStatus("No controlled character.");
+		return;
+	}
+	vector pos = character.GetOrigin();
+	vector angles = character.GetAngles();
+	// 8 m to the side of the player
+	vector mat(4);
+	Math3D.AnglesToMatrix(angles, mat);
+	vector right = Vector(mat[0][0], mat[0][1], mat[0][2]);
+	right[1] = 0;
+	if (right.Length() > 0.01)
+		right.Normalize();
+	vector side = Vector(right[2], 0, -right[0]) * -8.0;
+	pos = pos + side;
+	pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]);
+
+	Resource resource = Resource.Load(g_VehiclePrefabs[g_VehSelectedIndex]);
+	if (!resource || !resource.IsValid())
+	{
+		SetCheatStatus("FAIL: spawn null");
+		return;
+	}
+	EntitySpawnParams params = new EntitySpawnParams();
+	params.TransformMode = ETransformMode.WORLD;
+	Math3D.MatrixIdentity4(params.Transform);
+	Math3D.AnglesToMatrix(angles, params.Transform);
+	params.Transform[3] = pos;
+	IEntity spawned = GetGame().SpawnEntityPrefab(resource, null, params);
+	if (spawned)
+		SetCheatStatus("Spawned " + g_VehicleNames[g_VehSelectedIndex]);
+	else
+		SetCheatStatus("FAIL: spawn null");
 }
