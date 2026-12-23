@@ -1,110 +1,10 @@
 
-// --- CHARS list -------------------------------------------------------------
-void PopulateCheatCharacters()
+// --- WORLD actions ----------------------------------------------------------
+void CheatSpawnSelected()
 {
-	g_CharNames.Clear();
-	g_CharPrefabs.Clear();
-	array<string> roots = {
-		"$ArmaReforger:Prefabs/Characters/Factions/CIV",
-		"$ArmaReforger:Prefabs/Characters/Factions/INDFOR/FIA",
-		"$ArmaReforger:Prefabs/Characters/Factions/OPFOR/USSR_Army",
-		"$ArmaReforger:Prefabs/Characters/Factions/BLUFOR/US_Army"
-	};
-	array<string> seen = {};
-	array<string> entries = {};
-	for (int i = 0; i < roots.Count(); i++)
+	if (g_SelectedIndex < 0 || g_SelectedIndex >= g_Catalog.Count())
 	{
-		CheatScanFolder(roots[i]);
-		foreach (ResourceName found : g_ScanResults)
-		{
-			string path = found;
-			string lower = path;
-			lower.ToLower();
-			if (seen.Find(path) >= 0)
-				continue;
-			if (lower.EndsWith("_base.et"))
-				continue;
-			if (lower.Contains("/vehparts/") || lower.Contains("/probes/") || lower.Contains("/lights/") || lower.Contains("/dst/"))
-				continue;
-			seen.Insert(path);
-			entries.Insert(i.ToString() + "|" + CheatDisplayName(path) + "|" + found);
-		}
-	}
-	entries.Sort();
-	foreach (string entry : entries)
-	{
-		array<string> fields = {};
-		entry.Split("|", fields, true);
-		if (fields.Count() == 3)
-		{
-			g_CharNames.Insert(fields[1]);
-			g_CharPrefabs.Insert(fields[2]);
-		}
-	}
-	Out("Character scan found " + g_CharNames.Count().ToString() + " prefabs.");
-}
-
-void RebuildCharFiltered()
-{
-	g_CharFiltered.Clear();
-	for (int i = 0; i < g_CharNames.Count(); i++)
-		g_CharFiltered.Insert(i);
-	g_CharPage = 0;
-	CheatUpdateCharList();
-}
-
-void CheatUpdateCharList()
-{
-	if (!g_CharPopupW)
-		return;
-	int startIndex = g_CharPage * CHARS_PER_PAGE;
-	for (int i = 0; i < CHARS_PER_PAGE; i++)
-	{
-		ButtonWidget option = ButtonWidget.Cast(g_CharPopupW.FindAnyWidget("CheatCharOption" + i.ToString()));
-		if (!option)
-			continue;
-		int filteredIndex = startIndex + i;
-		bool has = filteredIndex < g_CharFiltered.Count();
-		option.SetVisible(has);
-		if (!has)
-			continue;
-		int charIndex = g_CharFiltered[filteredIndex];
-		string prefix = "";
-		if (charIndex == g_CharSelectedIndex)
-			prefix = "> ";
-		SetButtonCaption(option, "CheatCharOption" + i.ToString() + "Caption", prefix + g_CharNames[charIndex]);
-	}
-	TextWidget pageLabel = TextWidget.Cast(g_CharPopupW.FindAnyWidget("CheatCharPageLabel"));
-	int maxPage = 0;
-	if (!g_CharFiltered.IsEmpty())
-		maxPage = (g_CharFiltered.Count() - 1) / CHARS_PER_PAGE;
-	if (pageLabel)
-		pageLabel.SetText("PAGE " + (g_CharPage + 1).ToString() + "/" + (maxPage + 1).ToString() + " (" + g_CharFiltered.Count().ToString() + ")");
-}
-
-void CheatSelectChar(int charIndex)
-{
-	if (charIndex < 0 || charIndex >= g_CharNames.Count())
-		return;
-	g_CharSelectedIndex = charIndex;
-	CheatUpdateCharList();
-	SetCheatStatus("Selected character: " + g_CharNames[charIndex]);
-}
-
-void OnCheatCharSpawned()
-{
-	if (!g_CharSpawnWaiting)
-		return;
-	g_CharSpawnWaiting = false;
-	SCR_RespawnComponent.SGetOnLocalPlayerSpawned().Remove(OnCheatCharSpawned);
-	SetCheatStatus("Character spawned.");
-}
-
-void CheatSpawnCharacter()
-{
-	if (g_CharSelectedIndex < 0 || g_CharSelectedIndex >= g_CharPrefabs.Count())
-	{
-		SetCheatStatus("Select a character first.");
+		SetCheatStatus("Select an item first.");
 		return;
 	}
 	PlayerController pc = GetGame().GetPlayerController();
@@ -116,10 +16,23 @@ void CheatSpawnCharacter()
 		SetCheatStatus("No controlled character.");
 		return;
 	}
-	SCR_RespawnComponent respawn = SCR_RespawnComponent.SGetLocalRespawnComponent();
-	if (!respawn)
+	SCR_InventoryStorageManagerComponent manager = SCR_InventoryStorageManagerComponent.Cast(
+		character.FindComponent(SCR_InventoryStorageManagerComponent));
+	if (!manager)
 	{
-		SetCheatStatus("No local RespawnComponent.");
+		SetCheatStatus("No inventory manager.");
+		return;
+	}
+	if (manager.TrySpawnPrefabToStorage(g_Catalog[g_SelectedIndex], null, -1, EStoragePurpose.PURPOSE_ANY, null, 1))
+	{
+		SetCheatStatus("Spawned to inventory: " + g_CatalogNames[g_SelectedIndex]);
+		return;
+	}
+	// Fallback: spawn on the ground 2 m ahead.
+	Resource resource = Resource.Load(g_Catalog[g_SelectedIndex]);
+	if (!resource || !resource.IsValid())
+	{
+		SetCheatStatus("FAIL: spawn null");
 		return;
 	}
 	vector pos = character.GetOrigin();
@@ -131,106 +44,95 @@ void CheatSpawnCharacter()
 		fwd.Normalize();
 	pos = pos + fwd * 2.0;
 	pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]);
-
-	SCR_FreeSpawnData data = new SCR_FreeSpawnData(g_CharPrefabs[g_CharSelectedIndex], pos, angles);
-	SCR_RespawnComponent.SGetOnLocalPlayerSpawned().Remove(OnCheatCharSpawned);
-	SCR_RespawnComponent.SGetOnLocalPlayerSpawned().Insert(OnCheatCharSpawned);
-	g_CharSpawnWaiting = true;
-	if (!respawn.RequestSpawn(data))
-	{
-		SCR_RespawnComponent.SGetOnLocalPlayerSpawned().Remove(OnCheatCharSpawned);
-		g_CharSpawnWaiting = false;
-		SetCheatStatus("SPAWN_NOT_ALLOWED (normal on official servers; test on your own host/editor).");
-		return;
-	}
-	SetCheatStatus("Character spawn requested...");
+	EntitySpawnParams params = new EntitySpawnParams();
+	params.TransformMode = ETransformMode.WORLD;
+	Math3D.MatrixIdentity4(params.Transform);
+	Math3D.AnglesToMatrix(angles, params.Transform);
+	params.Transform[3] = pos;
+	if (GetGame().SpawnEntityPrefab(resource, null, params))
+		SetCheatStatus("Spawned on ground: " + g_CatalogNames[g_SelectedIndex]);
+	else
+		SetCheatStatus("FAIL: spawn null");
 }
 
-// --- PLAYER list ------------------------------------------------------------
-void RefreshPlayers()
+void CheatTeleportToPlayer()
 {
-	int preferred = g_SelectedPlayerId;
-	g_PlayerIds.Clear();
-	g_PlayerLabels.Clear();
-	g_SelectedPlayerId = 0;
-
+	if (g_SelectedPlayerId <= 0)
+	{
+		SetCheatStatus("Select a player first.");
+		return;
+	}
 	PlayerManager playerManager = GetGame().GetPlayerManager();
 	if (!playerManager)
+		return;
+	IEntity target = playerManager.GetPlayerControlledEntity(g_SelectedPlayerId);
+	if (!target)
 	{
-		SetCheatStatus("PlayerManager unavailable.");
+		SetCheatStatus("Selected player has no controlled entity.");
 		return;
 	}
-	array<int> ids = {};
-	playerManager.GetPlayers(ids);
-	PlayerController localController = GetGame().GetPlayerController();
-	IEntity localEntity;
-	if (localController)
-		localEntity = localController.GetControlledEntity();
-
-	foreach (int id : ids)
-	{
-		string name = playerManager.GetPlayerName(id);
-		if (name.IsEmpty())
-			name = "Unknown player";
-		string label = name + " (ID " + id.ToString() + ")";
-		IEntity target = playerManager.GetPlayerControlledEntity(id);
-		if (localEntity && target)
-			label += " - " + Math.Round(vector.Distance(localEntity.GetOrigin(), target.GetOrigin())).ToString() + " m";
-		g_PlayerIds.Insert(id);
-		g_PlayerLabels.Insert(label);
-	}
-
-	if (g_PlayerIds.IsEmpty())
-	{
-		CheatUpdatePlayerList();
-		SetCheatStatus("No connected players.");
-		return;
-	}
-	int selIndex = g_PlayerIds.Find(preferred);
-	if (selIndex < 0 && localController)
-		selIndex = g_PlayerIds.Find(localController.GetPlayerId());
-	if (selIndex < 0)
-		selIndex = 0;
-	g_SelectedPlayerId = g_PlayerIds[selIndex];
-	g_PlayerPage = selIndex / PLAYERS_PER_PAGE;
-	CheatUpdatePlayerList();
-	SetCheatStatus("Loaded " + g_PlayerIds.Count().ToString() + " player(s).");
+	SCR_Global.TeleportLocalPlayer(target.GetOrigin());
+	SetCheatStatus("Teleported to player ID " + g_SelectedPlayerId.ToString() + ".");
 }
 
-void CheatUpdatePlayerList()
+void CheatSpawnSupplyBox()
 {
-	if (!g_PlayerPopupW)
-		return;
-	int startIndex = g_PlayerPage * PLAYERS_PER_PAGE;
-	for (int i = 0; i < PLAYERS_PER_PAGE; i++)
+	PlayerController pc = GetGame().GetPlayerController();
+	IEntity character;
+	if (pc)
+		character = pc.GetControlledEntity();
+	if (!character)
 	{
-		ButtonWidget option = ButtonWidget.Cast(g_PlayerPopupW.FindAnyWidget("CheatPlayerOption" + i.ToString()));
-		if (!option)
-			continue;
-		int playerIndex = startIndex + i;
-		bool has = playerIndex < g_PlayerIds.Count();
-		option.SetVisible(has);
-		if (!has)
-			continue;
-		string prefix = "";
-		if (g_PlayerIds[playerIndex] == g_SelectedPlayerId)
-			prefix = "> ";
-		SetButtonCaption(option, "CheatPlayerOption" + i.ToString() + "Caption", prefix + g_PlayerLabels[playerIndex]);
+		SetCheatStatus("No controlled character.");
+		return;
 	}
-	TextWidget pageLabel = TextWidget.Cast(g_PlayerPopupW.FindAnyWidget("CheatPlayerPageLabel"));
-	int maxPage = 0;
-	if (!g_PlayerIds.IsEmpty())
-		maxPage = (g_PlayerIds.Count() - 1) / PLAYERS_PER_PAGE;
-	if (pageLabel)
-		pageLabel.SetText("PAGE " + (g_PlayerPage + 1).ToString() + "/" + (maxPage + 1).ToString() + " (" + g_PlayerIds.Count().ToString() + ")");
+	vector pos = character.GetOrigin();
+	pos[0] = pos[0] + 2.0;
+	pos[1] = GetGame().GetWorld().GetSurfaceY(pos[0], pos[2]);
+	Resource resource = Resource.Load(SUPPLY_BOX_PREFAB);
+	if (!resource || !resource.IsValid())
+	{
+		SetCheatStatus("FAIL: spawn null");
+		return;
+	}
+	EntitySpawnParams params = new EntitySpawnParams();
+	params.TransformMode = ETransformMode.WORLD;
+	Math3D.MatrixIdentity4(params.Transform);
+	params.Transform[3] = pos;
+	if (GetGame().SpawnEntityPrefab(resource, null, params))
+		SetCheatStatus("Spawned supply box.");
+	else
+		SetCheatStatus("FAIL: spawn null");
 }
 
-void CheatSelectPlayer(int playerIndex)
+void CheatMarkerAtMe()
 {
-	if (playerIndex < 0 || playerIndex >= g_PlayerIds.Count())
+	PlayerController pc = GetGame().GetPlayerController();
+	IEntity character;
+	if (pc)
+		character = pc.GetControlledEntity();
+	if (!character)
+	{
+		SetCheatStatus("No controlled character.");
 		return;
-	g_SelectedPlayerId = g_PlayerIds[playerIndex];
-	g_PlayerPage = playerIndex / PLAYERS_PER_PAGE;
-	CheatUpdatePlayerList();
-	SetCheatStatus("Selected player ID " + g_SelectedPlayerId.ToString() + ".");
+	}
+	SCR_MapMarkerManagerComponent markerManager = SCR_MapMarkerManagerComponent.GetInstance();
+	if (!markerManager)
+	{
+		SetCheatStatus("Map marker manager unavailable.");
+		return;
+	}
+	SCR_MapMarkerBase marker = new SCR_MapMarkerBase();
+	marker.SetType(SCR_EMapMarkerType.PLACED_CUSTOM);
+	marker.SetRotation(0);
+	marker.SetColorEntry(0);
+	marker.SetIconEntry(0);
+	marker.SetCustomText("MOZG");
+	vector origin = character.GetOrigin();
+	marker.SetWorldPos(origin[0], origin[2]);
+	ChimeraWorld world = ChimeraWorld.CastFrom(GetGame().GetWorld());
+	if (world)
+		marker.SetTimestamp(world.GetServerTimestamp());
+	markerManager.InsertStaticMarker(marker, false);
+	SetCheatStatus("Marker MOZG placed at your position.");
 }
